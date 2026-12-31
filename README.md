@@ -2,7 +2,11 @@
 
 **Toolpath Generator** is a native, lightweight CAM add-on for Blender (4.2+) that slices 3D mesh geometry directly into **analytical cubic Bézier toolpaths**. Instead of approximating curves with thousands of tiny, jerky linear segments—or relying on heavy external libraries—it reconstructs true geometric splines in milliseconds with sharp-edge preservation, physics-based corner feedrate planning, and fast 2D collision checking.
 
----
+
+
+https://github.com/user-attachments/assets/38001ea0-6d81-4d47-a8ed-3f9eb10614f4
+
+
 
 ## Project Status & Roadmap
 
