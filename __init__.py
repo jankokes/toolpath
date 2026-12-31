@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Toolpath Generator",
     "author": "Jan Kokeš <kokeskokeskokes@gmail.com>",
-    "version": (1, 0, 7),
+    "version": (1, 0, 9),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Toolpath Generator",
     "description": "Slices meshes into analytical cubic Bezier toolpaths with sharp-edge preservation and corner feedrate planning",
@@ -297,11 +297,6 @@ def compute_segment_feedrates(segments, seg_types, feed_max, feed_corner_min, ac
         curr_seg = segments[i]
         t_prev = seg_types[i - 1] if (i - 1) < len(seg_types) else 'ROUGH'
         t_curr = seg_types[i] if i < len(seg_types) else 'ROUGH'
-
-        # Přejezd nad obrobkem (RAPID -> RAPID) drží plnou rychlost feed_max (červená)
-        if t_prev == 'RAPID' and t_curr == 'RAPID':
-            node_v[i] = feed_max
-            continue
 
         # Přechod z přejezdu do řezu -> zpomalit na nájezdovou rychlost
         if t_prev != t_curr:
@@ -1289,20 +1284,25 @@ def build_bezier_toolpath_object(context, source_obj, settings, target_name=None
             add_rapid_r(l_up, h_up)
             add_rapid_r(h_up, home_pt)
 
-        # Rozdělení delších rovin v rastru pro plynulé zrychlování a brzdění
+        # Rozdělení přejezdů (RAPID) i delších úseků v rastru na [rozjezd -> střed -> dojezd]
         sub_segs, sub_layer_idx, sub_is_hole, sub_seg_types = [], [], [], []
-        min_split_len = 4.0 if settings.units_in_mm else 0.004
+        min_split_len = 3.0 if settings.units_in_mm else 0.003
         for seg, li, ih, stp in zip(master_segs, master_layer_idx, master_is_hole, master_seg_types):
             p0, p1, m1, m2 = Vector(seg[0]), Vector(seg[1]), Vector(seg[2]), Vector(seg[3])
             chord = (p1 - p0).length
-            is_straight = ((m1 - (p0 + (p1 - p0) * 0.333)).length < tol * 5.0 and
+            is_straight = ((m1 - p0).length < tol * 5.0 and (m2 - p1).length < tol * 5.0) or \
+                          ((m1 - (p0 + (p1 - p0) * 0.333)).length < tol * 5.0 and
                            (m2 - (p1 - (p1 - p0) * 0.333)).length < tol * 5.0)
-            if stp != 'RAPID' and is_straight and chord > min_split_len * 2.5:
-                pa, pb = p0.lerp(p1, 0.25), p0.lerp(p1, 0.75)
+            if is_straight and chord > min_split_len * 2.0:
+                frac = 0.15 if stp == 'RAPID' else 0.25
+                pa, pb = p0.lerp(p1, frac), p0.lerp(p1, 1.0 - frac)
                 pts_chain = [p0, pa, pb, p1]
                 for k in range(3):
                     a_k, b_k = pts_chain[k], pts_chain[k + 1]
-                    sub_segs.append((list(a_k), list(b_k), list(a_k.lerp(b_k, 0.333)), list(a_k.lerp(b_k, 0.667))))
+                    if stp == 'RAPID':
+                        sub_segs.append((list(a_k), list(b_k), list(a_k), list(b_k)))
+                    else:
+                        sub_segs.append((list(a_k), list(b_k), list(a_k.lerp(b_k, 0.333)), list(a_k.lerp(b_k, 0.667))))
                     sub_layer_idx.append(li)
                     sub_is_hole.append(ih)
                     sub_seg_types.append(stp)
@@ -1697,17 +1697,22 @@ def build_bezier_toolpath_object(context, source_obj, settings, target_name=None
     for seg, li, ih, stp in zip(master_segs, master_layer_idx, master_is_hole, master_seg_types):
         p0, p1, m1, m2 = Vector(seg[0]), Vector(seg[1]), Vector(seg[2]), Vector(seg[3])
         chord = (p1 - p0).length
-        is_straight = ((m1 - (p0 + (p1 - p0) * 0.333)).length < tol * 5.0 and
+        is_straight = ((m1 - p0).length < tol * 5.0 and (m2 - p1).length < tol * 5.0) or \
+                      ((m1 - (p0 + (p1 - p0) * 0.333)).length < tol * 5.0 and
                        (m2 - (p1 - (p1 - p0) * 0.333)).length < tol * 5.0)
-        if stp != 'RAPID' and is_straight and chord > min_split_len * 2.5:
-            pa = p0.lerp(p1, 0.25)
-            pb = p0.lerp(p1, 0.75)
+        if is_straight and chord > min_split_len * 2.0:
+            frac = 0.15 if stp == 'RAPID' else 0.25
+            pa = p0.lerp(p1, frac)
+            pb = p0.lerp(p1, 1.0 - frac)
             pts_chain = [p0, pa, pb, p1]
             for k in range(3):
                 a_k, b_k = pts_chain[k], pts_chain[k + 1]
-                m1_k = a_k.lerp(b_k, 0.333)
-                m2_k = a_k.lerp(b_k, 0.667)
-                sub_segs.append((list(a_k), list(b_k), list(m1_k), list(m2_k)))
+                if stp == 'RAPID':
+                    sub_segs.append((list(a_k), list(b_k), list(a_k), list(b_k)))
+                else:
+                    m1_k = a_k.lerp(b_k, 0.333)
+                    m2_k = a_k.lerp(b_k, 0.667)
+                    sub_segs.append((list(a_k), list(b_k), list(m1_k), list(m2_k)))
                 sub_layer_idx.append(li)
                 sub_is_hole.append(ih)
                 sub_seg_types.append(stp)

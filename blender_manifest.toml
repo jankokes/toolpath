@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "toolpath"
-version = "1.0.7"
+version = "1.0.9"
 name = "Toolpath Generator"
 tagline = "Print/mill your geometry"
 maintainer = "Jan Kokeš <kokeskokeskokes@gmail.com>"
