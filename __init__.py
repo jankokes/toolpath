@@ -1863,6 +1863,21 @@ class BEZCAM_PG_Operation(PropertyGroup):
 
 
 class BEZCAM_PG_Settings(PropertyGroup):
+    # --- Bezpečnostní profil stroje a geometrie vřetene ---
+    mach_x_min: FloatProperty(name="X Min (mm)", default=-300.0)
+    mach_x_max: FloatProperty(name="X Max (mm)", default=300.0)
+    mach_y_min: FloatProperty(name="Y Min (mm)", default=-300.0)
+    mach_y_max: FloatProperty(name="Y Max (mm)", default=300.0)
+    mach_z_min: FloatProperty(name="Z Min / Table (mm)", default=-20.0)
+    mach_z_max: FloatProperty(name="Z Max (mm)", default=150.0)
+
+    mach_max_feed_xy: FloatProperty(name="Machine Max XY Feed (mm/min)", default=6000.0, min=10.0)
+    mach_max_feed_z: FloatProperty(name="Machine Max Z Plunge (mm/min)", default=1500.0, min=10.0)
+    mach_max_rpm: IntProperty(name="Machine Max RPM", default=24000, min=100)
+
+    tool_stickout: FloatProperty(name="Tool Stickout / Flute+Shank (mm)", default=50.0, min=1.0, max=500.0)
+    spindle_radius: FloatProperty(name="Spindle / Collet Radius (mm)", default=40.0, min=1.0, max=300.0)
+
     process_type: EnumProperty(
         name="Technology",
         items=[
@@ -2237,6 +2252,220 @@ class BEZCAM_OT_ExportGCode(Operator, ExportHelper):
         return {'FINISHED'}
 
 
+def run_safety_and_collision_check(context, source_obj, tp_obj, op_settings, mach_settings):
+    """
+    Blesková kontrola bezpečnosti (Soft Limits, kinematika stroje, 2D kolize vřetene ve výšce z + stickout
+    a průjezd rapidů materiálem). Vrací (warnings_list, collision_points_3d).
+    """
+    warnings = []
+    col_points = []
+
+    if not tp_obj or tp_obj.type != 'CURVE' or not tp_obj.data.splines:
+        return ["No toolpath curve found."], []
+
+    sp = tp_obj.data.splines[0]
+    bpts = sp.bezier_points
+    if len(bpts) < 2:
+        return ["Toolpath curve has fewer than 2 points."], []
+
+    units_in_mm = bool(tp_obj.get("units_in_mm", True))
+    to_mm = 1.0 if units_in_mm else 1000.0
+    from_mm = 1.0 if units_in_mm else 0.001
+
+    # 1. Kontrola kinematických limitů operace proti stroji
+    if op_settings.feed_max > mach_settings.mach_max_feed_xy:
+        warnings.append(f"Max Feed ({op_settings.feed_max:.0f}) exceeds machine XY limit ({mach_settings.mach_max_feed_xy:.0f} mm/min)!")
+    if op_settings.plunge_feed > mach_settings.mach_max_feed_z:
+        warnings.append(f"Plunge Feed ({op_settings.plunge_feed:.0f}) exceeds machine Z limit ({mach_settings.mach_max_feed_z:.0f} mm/min)!")
+    if op_settings.spindle_rpm > mach_settings.mach_max_rpm:
+        warnings.append(f"Spindle RPM ({op_settings.spindle_rpm}) exceeds machine limit ({mach_settings.mach_max_rpm} RPM)!")
+
+    # Načtení BMesh obrobku pro 2D řezy
+    depsgraph = context.evaluated_depsgraph_get()
+    eval_obj = source_obj.evaluated_get(depsgraph)
+    mesh = eval_obj.to_mesh()
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.transform(source_obj.matrix_world)
+
+    zs = [v.co.z for v in bm.verts]
+    z_max_obj = max(zs) if zs else -1e9
+    tol = 1e-3 if units_in_mm else 1e-6
+
+    stickout_bu = mach_settings.tool_stickout * from_mm
+    spindle_r_bu = mach_settings.spindle_radius * from_mm
+    spindle_r2 = spindle_r_bu * spindle_r_bu
+
+    # Předpočítáme 16 bodů po obvodu kružnice vřetene pro bleskový test
+    circle_offsets = [
+        (math.cos(2.0 * math.pi * k / 16.0) * spindle_r_bu,
+         math.sin(2.0 * math.pi * k / 16.0) * spindle_r_bu)
+        for k in range(16)
+    ]
+
+    # Cache 2D řezů podle zaokrouhlené Z výšky
+    slice_cache = {}
+    def get_slices_cached(z_h):
+        key = round(z_h, 3)
+        if key not in slice_cache:
+            slice_cache[key] = slice_mesh_at_z(bm, z_h, set(), tol=tol)
+        return slice_cache[key]
+
+    def circle_hits_material_at_z(cx, cy, z_h):
+        if z_h > z_max_obj - tol * 2.0:
+            return False
+        loops = get_slices_cached(z_h)
+        if not loops:
+            return False
+        islands = [pts for pts, _, is_h in loops if not is_h]
+        holes = [pts for pts, _, is_h in loops if is_h]
+        if not islands:
+            return False
+
+        # Test středu + 16 bodů obvodu vřetene
+        test_pts = [(cx, cy)] + [(cx + dx, cy + dy) for dx, dy in circle_offsets]
+        for tx, ty in test_pts:
+            in_isl = any(point_in_poly_2d([tx, ty], isl) for isl in islands)
+            if in_isl:
+                in_hole = any(point_in_poly_2d([tx, ty], hl) for hl in holes)
+                if not in_hole:
+                    return True
+
+        # Test, zda některý vrchol materiálu neleží uvnitř kružnice vřetene (např. tenký vnitřní sloupek)
+        for isl in islands:
+            for vx, vy, _ in isl:
+                if (vx - cx) ** 2 + (vy - cy) ** 2 < spindle_r2:
+                    return True
+        return False
+
+    limit_hits = 0
+    spindle_hits = 0
+    rapid_hits = 0
+
+    seg_types = list(tp_obj.get("seg_types", []))
+    ns = len(bpts) - 1
+
+    # Vzorkování podél celé křivky
+    for i in range(ns):
+        p0 = bpts[i].co
+        m1 = bpts[i].handle_right
+        m2 = bpts[i + 1].handle_left
+        p1 = bpts[i + 1].co
+        stype = seg_types[i] if i < len(seg_types) else 'ROUGH'
+
+        # Počet kontrolních bodů na segmentu (2 pro rovinku, 5 pro oblouk)
+        is_lin = ((m1 - p0).length < tol * 5.0 and (m2 - p1).length < tol * 5.0)
+        steps = 2 if is_lin else 5
+
+        for s in range(steps + 1):
+            t = s / float(steps)
+            pt = eval_cubic_bezier(p0, m1, m2, p1, t)
+            x_mm, y_mm, z_mm = pt.x * to_mm, pt.y * to_mm, pt.z * to_mm
+
+            # 2. Kontrola Soft Limits stroje
+            if (x_mm < mach_settings.mach_x_min - 1e-3 or x_mm > mach_settings.mach_x_max + 1e-3 or
+                y_mm < mach_settings.mach_y_min - 1e-3 or y_mm > mach_settings.mach_y_max + 1e-3 or
+                z_mm < mach_settings.mach_z_min - 1e-3 or z_mm > mach_settings.mach_z_max + 1e-3):
+                limit_hits += 1
+                if len(col_points) < 300:
+                    col_points.append((pt.x, pt.y, pt.z))
+
+            # 3. Kontrola kolize vřetene ve výšce z + stickout
+            z_spindle = pt.z + stickout_bu
+            if z_spindle <= z_max_obj - tol * 2.0:
+                if circle_hits_material_at_z(pt.x, pt.y, z_spindle):
+                    spindle_hits += 1
+                    if len(col_points) < 300:
+                        col_points.append((pt.x, pt.y, z_spindle))
+
+            # 4. Kontrola rychloposuvu (RAPID) skrz obrobek
+            if stype == 'RAPID' and 0 < s < steps and pt.z <= z_max_obj - tol * 2.0:
+                loops_r = get_slices_cached(pt.z)
+                islands_r = [pts for pts, _, is_h in loops_r if not is_h]
+                holes_r = [pts for pts, _, is_h in loops_r if is_h]
+                if any(point_in_poly_2d([pt.x, pt.y], isl) for isl in islands_r) and not any(point_in_poly_2d([pt.x, pt.y], hl) for hl in holes_r):
+                    rapid_hits += 1
+                    if len(col_points) < 300:
+                        col_points.append((pt.x, pt.y, pt.z))
+
+    bm.free()
+    eval_obj.to_mesh_clear()
+
+    if limit_hits > 0:
+        warnings.append(f"SOFT LIMITS EXCEEDED at {limit_hits} points (outside X/Y/Z work envelope)!")
+    if spindle_hits > 0:
+        warnings.append(f"SPINDLE/HOLDER COLLISION at {spindle_hits} points (stickout {mach_settings.tool_stickout:.1f} mm too short)!")
+    if rapid_hits > 0:
+        warnings.append(f"RAPID GOUGE at {rapid_hits} points (G0 move passes through stock)!")
+
+    return warnings, col_points
+
+
+class BEZCAM_OT_CheckCollisions(Operator):
+    bl_idname = "object.bezcam_check_collisions"
+    bl_label = "Check Collisions & Limits"
+    bl_description = "Fast 2D slice check for spindle/holder collisions, rapid gouges, and machine soft limits"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        obj, op, _ = get_target_mesh_and_op(context)
+        if not obj or not op:
+            self.report({'WARNING'}, "Select a Mesh with an active toolpath operation.")
+            return {'CANCELLED'}
+        tp_obj = bpy.data.objects.get(op.toolpath_obj_name)
+        if not tp_obj:
+            self.report({'WARNING'}, "Generate toolpath first before checking collisions.")
+            return {'CANCELLED'}
+
+        mach = context.scene.bezcam_props
+        warnings, col_pts = run_safety_and_collision_check(context, obj, tp_obj, op, mach)
+
+        # Vytvoříme nebo smažeme vizuální marker objekt s červenými body v místech kolize
+        col_name = f"{op.toolpath_obj_name}_Collisions"
+        if col_name in bpy.data.objects:
+            old_c = bpy.data.objects[col_name]
+            old_m = old_c.data
+            bpy.data.objects.remove(old_c, do_unlink=True)
+            if old_m and old_m.users == 0:
+                bpy.data.meshes.remove(old_m)
+
+        if col_pts:
+            bm_c = bmesh.new()
+            r_mark = (2.0 if op.units_in_mm else 0.002)
+            for cx, cy, cz in col_pts:
+                mat_loc = Vector((cx, cy, cz))
+                res = bmesh.ops.create_icosphere(bm_c, subdivisions=1, radius=r_mark)
+                for v in res["verts"]:
+                    v.co += mat_loc
+            m_col = bpy.data.meshes.new(col_name)
+            bm_c.to_mesh(m_col)
+            bm_c.free()
+
+            mat_err_name = "BEZCAM_Collision_Mat"
+            mat_err = bpy.data.materials.get(mat_err_name)
+            if not mat_err:
+                mat_err = bpy.data.materials.new(mat_err_name)
+                mat_err.use_nodes = True
+                bsdf = mat_err.node_tree.nodes.get("Principled BSDF")
+                if bsdf:
+                    bsdf.inputs["Base Color"].default_value = (1.0, 0.0, 0.0, 1.0)
+                    if "Emission Color" in bsdf.inputs:
+                        bsdf.inputs["Emission Color"].default_value = (1.0, 0.0, 0.0, 1.0)
+                        bsdf.inputs["Emission Strength"].default_value = 2.0
+            m_col.materials.append(mat_err)
+
+            c_obj = bpy.data.objects.new(col_name, m_col)
+            context.collection.objects.link(c_obj)
+            c_obj.parent = obj
+            c_obj.matrix_parent_inverse = obj.matrix_world.inverted()
+
+        if warnings:
+            self.report({'ERROR'}, " | ".join(warnings))
+        else:
+            self.report({'INFO'}, "SAFE: No spindle collisions, rapid gouges, or limit violations detected.")
+        return {'FINISHED'}
+
+
 class BEZCAM_OT_ToggleToolpath(Operator):
     bl_idname = "object.bezcam_toggle_visibility"
     bl_label = "Toggle Toolpath Visibility"
@@ -2337,6 +2566,32 @@ class BEZCAM_PT_MainPanel(Panel):
         row_h.prop(props, "home_y", text="Y")
         row_h.prop(props, "home_z", text="Z")
 
+        mach = context.scene.bezcam_props
+        box_safe = layout.box()
+        box_safe.label(text="Machine Limits & Spindle Safety", icon='LOCKED')
+        row_x = box_safe.row(align=True)
+        row_x.prop(mach, "mach_x_min", text="X min")
+        row_x.prop(mach, "mach_x_max", text="X max")
+        row_y = box_safe.row(align=True)
+        row_y.prop(mach, "mach_y_min", text="Y min")
+        row_y.prop(mach, "mach_y_max", text="Y max")
+        row_z = box_safe.row(align=True)
+        row_z.prop(mach, "mach_z_min", text="Z min")
+        row_z.prop(mach, "mach_z_max", text="Z max")
+
+        row_mf = box_safe.row(align=True)
+        row_mf.prop(mach, "mach_max_feed_xy", text="Max XY")
+        row_mf.prop(mach, "mach_max_feed_z", text="Max Z")
+        box_safe.prop(mach, "mach_max_rpm")
+
+        row_sp = box_safe.row(align=True)
+        row_sp.prop(mach, "tool_stickout", text="Stickout")
+        row_sp.prop(mach, "spindle_radius", text="Spindle R")
+
+        row_chk = box_safe.row()
+        row_chk.scale_y = 1.4
+        row_chk.operator("object.bezcam_check_collisions", icon='CHECKMARK')
+
         box3 = layout.box()
         box3.label(text=f"G-Code Export ({props.name})", icon='EXPORT')
         box3.prop(props, "gcode_dialect")
@@ -2360,6 +2615,7 @@ classes = (
     BEZCAM_OT_RemoveOperation,
     BEZCAM_OT_ToggleOpVisibility,
     BEZCAM_OT_GenerateToolpath,
+    BEZCAM_OT_CheckCollisions,
     BEZCAM_OT_ToggleToolpath,
     BEZCAM_OT_ExportGCode,
     BEZCAM_PT_MainPanel,
