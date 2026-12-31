@@ -1,16 +1,8 @@
 # Toolpath Generator for Blender
 
-**Toolpath** is a native CAM add-on for Blender (4.2+) that slices 3D mesh geometry directly into **analytical cubic Bézier toolpaths**. Instead of approximating curves with thousands of tiny, jerky linear segments, it reconstructs true geometric splines with sharp-edge preservation and physics-based corner feedrate planning.
+**Toolpath Generator** is a native, lightweight CAM add-on for Blender (4.2+) that slices 3D mesh geometry directly into **analytical cubic Bézier toolpaths**. Instead of approximating curves with thousands of tiny, jerky linear segments—or relying on heavy external libraries—it reconstructs true geometric splines in milliseconds with sharp-edge preservation, physics-based corner feedrate planning, and fast 2D collision checking.
 
-
-
-
-
-https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
-
-
-
-
+---
 
 ## Project Status & Roadmap
 
@@ -21,6 +13,7 @@ https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
 - [x] **Physics-Based Feedrate Planning** (corner deceleration, look-ahead acceleration & viewport heatmap)
 - [x] **Modular Modifier-Style Operations** (per-object operation stack with independent visibility & export)
 - [x] **Multi-Dialect G-Code Export** (`GRBL`, `LinuxCNC`, `Fanuc` in `G1` & native `G5` spline modes)
+- [x] **Machine Limits & Fast 2D Spindle Collision Check** (work envelope soft limits, rapid gouge & collet/spindle clearance check)
 
 ---
 
@@ -40,11 +33,16 @@ https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
 * **Zone-Aware Speeds:** Automatically distinguishes between rapid safe-Z travels (`RAPID`), finish passes along part walls (`WALL`), and roughing passes (`ROUGH`).
 * **Real-Time Viewport Heatmap:** Uses Geometry Nodes and a custom shader to color-code the generated 3D curve by feedrate—from **blue** (sharp corner deceleration) through **cyan/green** (cutting) to **red** (rapid travel).
 
-### 4. Modular Modifier-Style Operations
+### 4. Machine Limits & Fast 2D Spindle Collision Check
+* **Machine Work Envelope & Kinematics:** Configure global machine soft limits (`X/Y/Z min/max`), maximum XY/Z feedrates, and maximum spindle RPM.
+* **Instant 2D Slice Clearance Verification:** Instead of slow 3D mesh-to-mesh boolean checks, the **Check Collisions & Limits** operator slices the workpiece at `Z + Tool Stickout` (with per-layer caching) and checks the full spindle/collet radius (`Spindle R`) against part walls and islands in milliseconds.
+* **Visual Collision Markers:** Automatically highlights any soft-limit violations, rapid gouges, or spindle/holder collisions with red 3D markers directly in the viewport.
+
+### 5. Modular Modifier-Style Operations
 * **Per-Object Operation Stack:** Add, rename, hide/show, or delete multiple independent operations on any mesh object (e.g., roughing with `0.5 mm` stock-to-leave followed by `X-Raster` and `Y-Raster` finishing passes).
 * **Independent G-Code Export:** Each operation generates its own native Blender `CURVE` object and exports to an individual CNC file, allowing different tools, speeds, or machines per operation.
 
-### 5. Multi-Dialect G-Code Export (`G1` & `G5`)
+### 6. Multi-Dialect G-Code Export (`G1` & `G5`)
 * **Supported Postprocessors:**
   * **GRBL / FluidNC** (`G21 G90 G17`, `M3 S...`)
   * **LinuxCNC / Mach3** (`G64` path blending, tool length offsets `G43`)
@@ -57,7 +55,7 @@ https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
 
 ## Installation
 
-1. Download `toolpath-1.0.7.zip` from this repository.
+1. Download the latest release `.zip` from this repository.
 2. In Blender, go to **Edit > Preferences > Get Extensions / Add-ons > Install from Disk** and select the `.zip` file.
 3. Enable **Toolpath Generator** in the Add-ons list.
 4. Open the 3D Viewport sidebar (`N`) and navigate to the **Toolpath** tab.
@@ -69,7 +67,7 @@ https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
 1. **Select a Mesh:** Click any 3D mesh object in your scene (ensure `Scene Scale is 1 BU = 1 mm` matches your modeling units).
 2. **Add an Operation:** Click **`+`** in the *Operations* list (or click **Generate Active Operation** directly).
 3. **Configure Strategy & Tool:** Choose `Z-Contour / Spiral`, `X-Raster`, or `Y-Raster`, set your `Tool Diameter`, `Stock to Leave`, and `Layer / Stepdown`.
-4. **Inspect Feedrate Heatmap:** Switch Viewport Shading to **Material Preview** to inspect corner deceleration (blue) and rapid moves (red).
+4. **Verify Safety:** Set your machine envelope, `Stickout`, and `Spindle R`, then click **Check Collisions & Limits** to verify there are no spindle collisions or out-of-bounds moves.
 5. **Export G-Code:** Select your target `Postprocessor` and `Curve Output` (`G1` or `G5`), set `Spindle RPM` and `Plunge Feed`, and click **Export G-Code**.
 
 ---
@@ -77,4 +75,3 @@ https://github.com/user-attachments/assets/923479c1-f336-419e-8013-72e3699a051a
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**.
-
