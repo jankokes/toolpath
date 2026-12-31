@@ -7,7 +7,7 @@ tagline = "Print/mill your geometry"
 maintainer = "Jan Kokeš <kokeskokeskokes@gmail.com>"
 type = "add-on"
 
-website = "https://github.com/jankokes/"
+website = "https://github.com/jankokes/toolpath"
 
 tags = ["Add Mesh", "Modeling"]
 
