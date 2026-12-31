@@ -2,7 +2,11 @@
 
 **Toolpath** is a native CAM add-on for Blender (4.2+) that slices 3D mesh geometry directly into **analytical cubic Bézier toolpaths**. Instead of approximating curves with thousands of tiny, jerky linear segments, it reconstructs true geometric splines with sharp-edge preservation and physics-based corner feedrate planning.
 
----
+
+
+https://github.com/user-attachments/assets/315a5182-7128-4571-8ff7-7a4daccdc561
+
+
 
 ## Project Status & Roadmap
 
