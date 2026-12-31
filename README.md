@@ -13,8 +13,6 @@
 - [x] **Physics-Based Feedrate Planning** (corner deceleration, look-ahead acceleration & viewport heatmap)
 - [x] **Modular Modifier-Style Operations** (per-object operation stack with independent visibility & export)
 - [x] **Multi-Dialect G-Code Export** (`GRBL`, `LinuxCNC`, `Fanuc` in `G1` & native `G5` spline modes)
-- [ ] **Additive Manufacturing (3D Printing)** (perimeter shells, non-overlapping infill & `E` extrusion planning)
-- [ ] **Linear & Helical Plunge Ramping** (angled entry moves for hard materials)
 
 ---
 
